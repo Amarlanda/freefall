@@ -37,6 +37,8 @@ pub struct Portal {
     tokens: u32,
 }
 
+/// App id registered with the host portal; matches packaging/freefall.desktop.
+const APP_ID: &str = "freefall";
 /// A portal method call itself (not the user's answer) must not hang.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a Response may take: the user may be looking at a picker.
@@ -49,6 +51,18 @@ impl Portal {
             .method_timeout(CALL_TIMEOUT)
             .build()
             .map_err(e)?;
+        // xdg-desktop-portal 1.20+ refuses GlobalShortcuts from an unsandboxed
+        // process with no app id ("An app id is required"). Register one first;
+        // it must be the connection's first portal call and match an installed
+        // freefall.desktop.
+        conn.call_method(
+            Some(DESTINATION),
+            OBJECT,
+            Some("org.freedesktop.host.portal.Registry"),
+            "Register",
+            &(APP_ID, Options::new()),
+        )
+        .map_err(|err| format!("portal: registering app id {APP_ID}: {err}"))?;
         Ok(Portal { conn, tokens: 0 })
     }
 
@@ -135,7 +149,9 @@ impl Portal {
 
     /// Start a screencast (and, for drive mode, remote input in the same
     /// session). Shows the compositor's picker.
-    pub fn start(mut self, private: bool, remote: bool) -> Result<PortalSession, String> {
+    /// `token_key` names the saved restore token: "screen" for full screen, or
+    /// "window-<app>" for Private mode, so each pick is remembered on its own.
+    pub fn start(mut self, private: bool, remote: bool, token_key: &str) -> Result<PortalSession, String> {
         const SC: &str = "org.freedesktop.portal.ScreenCast";
         const RD: &str = "org.freedesktop.portal.RemoteDesktop";
         let session = self.create_session(if remote { RD } else { SC })?;
@@ -153,10 +169,10 @@ impl Portal {
         o.insert("types", Value::from(portal::source_type(private)));
         o.insert("multiple", Value::from(false));
         o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
-        let restore = if private || remote { None } else { read_restore_token()? };
-        if !private && !remote {
-            // Full screen only: remember the user's pick until they revoke it,
-            // so the compositor's picker is shown once, not on every run.
+        let restore = if remote { None } else { read_restore_token(token_key)? };
+        if !remote {
+            // Remember the user's pick (screen, or Private mode's window) until
+            // they revoke it, so the compositor's picker is shown once.
             o.insert("persist_mode", Value::from(PERSIST_UNTIL_REVOKED));
             if let Some(t) = restore.as_deref() {
                 o.insert("restore_token", Value::from(t));
@@ -173,7 +189,7 @@ impl Portal {
             o.insert("handle_token", Value::from(token.as_str()));
             o.insert("types", Value::from(portal::source_type(private)));
             o.insert("multiple", Value::from(false));
-            if !private && !remote {
+            if !remote {
                 o.insert("persist_mode", Value::from(PERSIST_UNTIL_REVOKED));
                 if let Some(t) = restore.as_deref() {
                     o.insert("restore_token", Value::from(t));
@@ -186,10 +202,10 @@ impl Portal {
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
         let results = self.request(if remote { RD } else { SC }, "Start", &token, &(&handle, "", o))?;
-        if !private && !remote {
+        if !remote {
             if let Some(v) = results.get("restore_token") {
                 let t: String = v.try_clone().map_err(e)?.try_into().map_err(e)?;
-                write_restore_token(&t)?;
+                write_restore_token(token_key, &t)?;
             }
         }
         let streams = results.get("streams").map(|v| parse_streams(v)).unwrap_or_default();
@@ -222,18 +238,21 @@ impl Portal {
 /// ScreenCast persist_mode 2: the pick stays valid until the user revokes it.
 const PERSIST_UNTIL_REVOKED: u32 = 2;
 
-fn restore_token_path() -> Result<std::path::PathBuf, String> {
+fn restore_token_path(key: &str) -> Result<std::path::PathBuf, String> {
+    if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+        return Err(format!("bad restore token key {key:?}"));
+    }
     let base = match std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
         Some(v) => std::path::PathBuf::from(v),
         None => std::path::PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?).join(".local/state"),
     };
-    Ok(base.join("freefall").join("screencast-restore-token"))
+    Ok(base.join("freefall").join(format!("screencast-restore-token-{key}")))
 }
 
 /// The saved full-screen restore token, if any. A file that exists but can not
 /// be read fails loudly.
-fn read_restore_token() -> Result<Option<String>, String> {
-    let path = restore_token_path()?;
+fn read_restore_token(key: &str) -> Result<Option<String>, String> {
+    let path = restore_token_path(key)?;
     match std::fs::read_to_string(&path) {
         Ok(t) if !t.trim().is_empty() => Ok(Some(t.trim().to_string())),
         Ok(_) => Ok(None),
@@ -244,10 +263,10 @@ fn read_restore_token() -> Result<Option<String>, String> {
 
 /// Save the token the portal returned (each token is single-use: the portal
 /// hands back a fresh one on every Start). Owner-only file.
-fn write_restore_token(token: &str) -> Result<(), String> {
+fn write_restore_token(key: &str, token: &str) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let path = restore_token_path()?;
+    let path = restore_token_path(key)?;
     let dir = path.parent().ok_or("restore token path has no parent")?;
     std::fs::create_dir_all(dir).map_err(|err| format!("cannot create {}: {err}", dir.display()))?;
     let tmp = path.with_extension("tmp");
@@ -301,6 +320,53 @@ fn parse_streams(v: &Value) -> Vec<Stream> {
 
 /// BindShortcuts results: `shortcuts` is `a(sa{sv})`; each id with its
 /// `trigger_description` (empty when the compositor gives none).
+/// Check that Hyprland has a `global` bind on exactly `trigger` (for example
+/// "SUPER+SHIFT+ESCAPE") outside any submap. Fails loudly otherwise.
+fn verify_hyprland_global_bind(trigger: &str) -> Result<(), String> {
+    let mut mask = 0u32;
+    let mut key = None;
+    for part in trigger.split('+').map(|p| p.trim().to_ascii_uppercase()) {
+        match part.as_str() {
+            "SHIFT" => mask |= 1,
+            "CTRL" | "CONTROL" => mask |= 4,
+            "ALT" => mask |= 8,
+            "SUPER" | "LOGO" | "MOD4" => mask |= 64,
+            "" => return Err(format!("FREEFALL_STOP_TRIGGER {trigger:?} has an empty part")),
+            k if key.is_none() => key = Some(k.to_string()),
+            _ => return Err(format!("FREEFALL_STOP_TRIGGER {trigger:?} names more than one key")),
+        }
+    }
+    let key = key.ok_or_else(|| format!("FREEFALL_STOP_TRIGGER {trigger:?} names no key"))?;
+    let out = std::process::Command::new("hyprctl")
+        .arg("binds")
+        .output()
+        .map_err(|err| format!("hyprctl binds: {err}"))?;
+    if !out.status.success() {
+        return Err(format!("hyprctl binds failed: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let found = text.split("\nbind").any(|block| {
+        let field = |name: &str| {
+            block
+                .lines()
+                .find_map(|l| l.trim().strip_prefix(name).map(|v| v.trim().to_string()))
+                .unwrap_or_default()
+        };
+        field("modmask:") == mask.to_string()
+            && field("key:").eq_ignore_ascii_case(&key)
+            && field("submap:").is_empty()
+            && field("dispatcher:").contains("(global)")
+    });
+    if found {
+        Ok(())
+    } else {
+        Err(format!(
+            "no Hyprland global bind on {trigger} (modmask {mask}, key {key}); add one for {APP_ID}:{}",
+            monitor::STOP_SHORTCUT_ID
+        ))
+    }
+}
+
 fn parse_shortcuts(v: &Value) -> Vec<(String, String)> {
     let v = if let Value::Value(inner) = v { &**inner } else { v };
     let Value::Array(items) = v else { return Vec::new() };
@@ -573,7 +639,25 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
     )?;
     // Only a shortcut the compositor bound to real keys can stop the agent.
     let bound = results.get("shortcuts").map(|v| parse_shortcuts(v)).unwrap_or_default();
-    monitor::bound_trigger(&bound)?;
+    if let Err(err) = monitor::bound_trigger(&bound) {
+        // Hyprland's portal never reports keys (trigger_description is empty):
+        // the keys come from a `global` bind in the Hyprland config. With
+        // FREEFALL_STOP_TRIGGER set, check that exact bind exists instead.
+        let hyprland = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
+        match (hyprland, std::env::var("FREEFALL_STOP_TRIGGER")) {
+            (true, Ok(trigger)) => {
+                verify_hyprland_global_bind(&trigger)?;
+                eprintln!("freefall: stop shortcut {trigger} verified in Hyprland's binds");
+            }
+            _ => {
+                return Err(format!(
+                    "{err} (the portal returned {bound:?}; on Hyprland bind keys to the global shortcut \
+                     {APP_ID}:{} and set FREEFALL_STOP_TRIGGER to those keys)",
+                    monitor::STOP_SHORTCUT_ID
+                ));
+            }
+        }
+    }
     let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&p.conn)
         .destination(DESTINATION)
         .map_err(e)?

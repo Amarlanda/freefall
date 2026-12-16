@@ -219,7 +219,17 @@ mod linux {
                     (Some(name), Some(a)) => Some(target::resolve(name, &target::merge(atspi_candidates(a, &probe)))?),
                     _ => None,
                 };
-                let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
+                let token_key = match private {
+                    Some(name) => format!(
+                        "window-{}",
+                        name.chars()
+                            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                            .collect::<String>()
+                    ),
+                    None => "screen".to_string(),
+                };
+                let mut session =
+                    portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive, &token_key)?;
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, session.stream.node)?;
                 let session = std::rc::Rc::new(session);
                 let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target);
@@ -229,7 +239,14 @@ mod linux {
                     Box::new(input::ElementsOnly)
                 };
                 // No bound stop shortcut means no monitor: acting modes are refused.
-                let monitor = portal_dbus::start_shortcut_monitor(tx).ok().map(|_| monitor);
+                let monitor = match portal_dbus::start_shortcut_monitor(tx) {
+                    Ok(()) => Some(monitor),
+                    Err(err) => {
+                        // Acting modes are refused below; say why.
+                        eprintln!("freefall: no stop shortcut: {err}");
+                        None
+                    }
+                };
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
