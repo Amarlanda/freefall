@@ -153,19 +153,45 @@ impl Portal {
         o.insert("types", Value::from(portal::source_type(private)));
         o.insert("multiple", Value::from(false));
         o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
-        if self.request(SC, "SelectSources", &token, &(&handle, o)).is_err() {
+        let restore = if private || remote { None } else { read_restore_token()? };
+        if !private && !remote {
+            // Full screen only: remember the user's pick until they revoke it,
+            // so the compositor's picker is shown once, not on every run.
+            o.insert("persist_mode", Value::from(PERSIST_UNTIL_REVOKED));
+            if let Some(t) = restore.as_deref() {
+                o.insert("restore_token", Value::from(t));
+            }
+        }
+        if let Err(first) = self.request(SC, "SelectSources", &token, &(&handle, o)) {
             // Some backends do not offer an embedded cursor: ask without it.
+            // Report the first error loudly; a backend that already accepted the
+            // sources answers the retry with "Sources already selected", which
+            // would otherwise hide the real cause.
+            eprintln!("freefall-portal: SelectSources with embedded cursor failed: {first}");
             let token = self.token();
             let mut o = Options::new();
             o.insert("handle_token", Value::from(token.as_str()));
             o.insert("types", Value::from(portal::source_type(private)));
             o.insert("multiple", Value::from(false));
-            self.request(SC, "SelectSources", &token, &(&handle, o))?;
+            if !private && !remote {
+                o.insert("persist_mode", Value::from(PERSIST_UNTIL_REVOKED));
+                if let Some(t) = restore.as_deref() {
+                    o.insert("restore_token", Value::from(t));
+                }
+            }
+            self.request(SC, "SelectSources", &token, &(&handle, o))
+                .map_err(|retry| format!("SelectSources failed: {first}; retry without cursor: {retry}"))?;
         }
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
         let results = self.request(if remote { RD } else { SC }, "Start", &token, &(&handle, "", o))?;
+        if !private && !remote {
+            if let Some(v) = results.get("restore_token") {
+                let t: String = v.try_clone().map_err(e)?.try_into().map_err(e)?;
+                write_restore_token(&t)?;
+            }
+        }
         let streams = results.get("streams").map(|v| parse_streams(v)).unwrap_or_default();
         let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
         if private && stream.source_type.is_some_and(|t| t != portal::SOURCE_WINDOW) {
@@ -191,6 +217,51 @@ impl Portal {
             fd: Some(fd),
         })
     }
+}
+
+/// ScreenCast persist_mode 2: the pick stays valid until the user revokes it.
+const PERSIST_UNTIL_REVOKED: u32 = 2;
+
+fn restore_token_path() -> Result<std::path::PathBuf, String> {
+    let base = match std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        Some(v) => std::path::PathBuf::from(v),
+        None => std::path::PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?).join(".local/state"),
+    };
+    Ok(base.join("freefall").join("screencast-restore-token"))
+}
+
+/// The saved full-screen restore token, if any. A file that exists but can not
+/// be read fails loudly.
+fn read_restore_token() -> Result<Option<String>, String> {
+    let path = restore_token_path()?;
+    match std::fs::read_to_string(&path) {
+        Ok(t) if !t.trim().is_empty() => Ok(Some(t.trim().to_string())),
+        Ok(_) => Ok(None),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("cannot read {}: {err}", path.display())),
+    }
+}
+
+/// Save the token the portal returned (each token is single-use: the portal
+/// hands back a fresh one on every Start). Owner-only file.
+fn write_restore_token(token: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = restore_token_path()?;
+    let dir = path.parent().ok_or("restore token path has no parent")?;
+    std::fs::create_dir_all(dir).map_err(|err| format!("cannot create {}: {err}", dir.display()))?;
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|err| format!("cannot write {}: {err}", tmp.display()))?;
+    f.write_all(token.as_bytes()).map_err(|err| format!("cannot write {}: {err}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|err| format!("cannot save {}: {err}", path.display()))?;
+    eprintln!("freefall-portal: saved screen-share restore token to {}", path.display());
+    Ok(())
 }
 
 fn parse_streams(v: &Value) -> Vec<Stream> {
@@ -366,7 +437,19 @@ impl Capture for PortalCapture {
     }
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
-        let f = self.frames.latest().ok_or("no frame from the compositor yet")?;
+        // The first frame can arrive a moment after the portal stream starts:
+        // wait up to 5 s for it, then fail loudly.
+        let mut waited = 0;
+        let f = loop {
+            if let Some(f) = self.frames.latest() {
+                break f;
+            }
+            if waited >= 50 {
+                return Err("no frame from the compositor after 5 s (see freefall-pipewire lines above)".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            waited += 1;
+        };
         let bounds = self.bounds().ok_or("unknown stream size")?;
         let rgb = pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format)?;
         let full = Canvas {

@@ -49,7 +49,9 @@ impl ClientConfig {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
-const KEEP_FRAMES: usize = 16;
+// 120 frames at one a second: a slow local planner (Ollama on an iGPU) can
+// answer a frame more than 16 s old, and each mapping is a few numbers.
+const KEEP_FRAMES: usize = 120;
 const KEEP_TABLES: usize = 8;
 
 pub struct Client<T: Transport> {

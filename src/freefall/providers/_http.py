@@ -12,7 +12,23 @@ from ..config import _is_loopback
 from ..redact import redact_provider_text
 from .base import ProviderError, StreamTiming
 
-DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
+import os
+
+
+def _read_timeout_s() -> float:
+    """Read timeout in seconds. FREEFALL_HTTP_READ_TIMEOUT_S raises it for slow
+    local models (a CPU-only planner can take minutes on a screenshot). A bad
+    value fails loudly instead of falling back to the default."""
+    raw = os.environ.get("FREEFALL_HTTP_READ_TIMEOUT_S", "").strip()
+    if not raw:
+        return 60.0
+    value = float(raw)
+    if not value > 0:
+        raise ValueError(f"FREEFALL_HTTP_READ_TIMEOUT_S must be > 0, got {raw!r}")
+    return value
+
+
+DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=_read_timeout_s(), write=30.0, pool=10.0)
 USER_AGENT = "freefall/0.1"
 
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to

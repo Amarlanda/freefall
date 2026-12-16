@@ -104,6 +104,13 @@ impl PipeWireFrames {
                         if info.parse(param).is_ok() {
                             n.format = layout(info.format());
                             n.size = [info.size().width, info.size().height];
+                            eprintln!(
+                                "freefall-pipewire: negotiated {:?} {}x{}{}",
+                                info.format(),
+                                n.size[0],
+                                n.size[1],
+                                if n.format.is_none() { " (UNSUPPORTED layout, no frames will be used)" } else { "" }
+                            );
                         }
                     })
                     .process(move |stream, n| {
