@@ -35,6 +35,8 @@ wayland-client = "=0.31.15"
 wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
 wayland-protocols-misc = { version = "=0.3.12", features = ["client"] }
 serde.workspace = true
+# Reads `hyprctl -j` (window and monitor geometry) for drive-mode pointer mapping.
+serde_json.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

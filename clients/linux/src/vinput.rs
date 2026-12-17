@@ -187,16 +187,82 @@ pub struct VirtualInput {
     mods: u32,
     held_keys: Vec<u32>,
     held_buttons: Vec<Button>,
+    window_pid: Option<u32>,
+}
+
+fn hyprctl_json(what: &str) -> Result<serde_json::Value, String> {
+    let out = std::process::Command::new("hyprctl")
+        .args([what, "-j"])
+        .output()
+        .map_err(|e| format!("hyprctl {what}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("hyprctl {what} failed: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("hyprctl {what}: {e}"))
+}
+
+/// The target window's `[x, y, w, h]` and the layout's `[x, y, w, h]`, in
+/// Hyprland's global logical coordinates. Exactly one mapped window of the
+/// pid, or an error (never a guess between two windows).
+fn window_and_layout(pid: u32) -> Result<([f64; 4], [f64; 4]), String> {
+    let clients = hyprctl_json("clients")?;
+    let wins: Vec<&serde_json::Value> = clients
+        .as_array()
+        .ok_or("hyprctl clients: not a list")?
+        .iter()
+        .filter(|c| c["pid"].as_u64() == Some(pid as u64) && c["mapped"].as_bool() != Some(false) && c["hidden"].as_bool() != Some(true))
+        .collect();
+    let w = match wins.as_slice() {
+        [one] => *one,
+        [] => return Err(format!("virtual input: no window of pid {pid} on this desktop")),
+        _ => return Err(format!("virtual input: {} windows of pid {pid}; drive needs exactly one", wins.len())),
+    };
+    let num = |v: &serde_json::Value| v.as_f64().ok_or("hyprctl: bad number");
+    let win = [num(&w["at"][0])?, num(&w["at"][1])?, num(&w["size"][0])?, num(&w["size"][1])?];
+    let monitors = hyprctl_json("monitors")?;
+    // The pointer lands on whatever is shown at that spot: refuse unless the
+    // target window is on a workspace a monitor is showing right now.
+    let ws = w["workspace"]["id"].as_i64();
+    let shown = monitors
+        .as_array()
+        .ok_or("hyprctl monitors: not a list")?
+        .iter()
+        .any(|m| m["activeWorkspace"]["id"].as_i64() == ws || m["specialWorkspace"]["id"].as_i64() == ws);
+    if !shown {
+        return Err(format!(
+            "bad_command: the target window is on workspace {} which is not on screen; nothing was clicked",
+            w["workspace"]["name"].as_str().unwrap_or("?")
+        ));
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for m in monitors.as_array().ok_or("hyprctl monitors: not a list")? {
+        let scale = num(&m["scale"])?.max(0.1);
+        let (mx, my) = (num(&m["x"])?, num(&m["y"])?);
+        let (mw, mh) = (num(&m["width"])? / scale, num(&m["height"])? / scale);
+        x0 = x0.min(mx);
+        y0 = y0.min(my);
+        x1 = x1.max(mx + mw);
+        y1 = y1.max(my + mh);
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return Err("hyprctl monitors: no layout".into());
+    }
+    Ok((win, [x0, y0, x1 - x0, y1 - y0]))
 }
 
 impl VirtualInput {
     /// Connect to `display` (a Wayland socket name; None = $WAYLAND_DISPLAY)
     /// and bind a virtual pointer to `output` (None: the only output, or an
     /// error when there are several).
+    /// `window_pid`: the captured stream is that app's window on the user's
+    /// own Hyprland (Private mode, real desktop). Points are then mapped into
+    /// the window's current place on the whole layout (read from hyprctl at
+    /// each move), and the pointer is not bound to one output.
     pub fn connect(
         display: Option<&str>,
         output: Option<&str>,
         bounds: Rc<Cell<Option<[f64; 4]>>>,
+        window_pid: Option<u32>,
     ) -> Result<VirtualInput, String> {
         let conn = match display {
             Some(name) => {
@@ -240,7 +306,9 @@ impl VirtualInput {
                 ));
             }
         };
-        let pointer = if pm.version() >= 2 {
+        let pointer = if window_pid.is_some() {
+            pm.create_virtual_pointer(Some(&seat), &qh, ())
+        } else if pm.version() >= 2 {
             pm.create_virtual_pointer_with_output(Some(&seat), Some(&out), &qh, ())
         } else {
             pm.create_virtual_pointer(Some(&seat), &qh, ())
@@ -259,6 +327,7 @@ impl VirtualInput {
             mods: 0,
             held_keys: Vec::new(),
             held_buttons: Vec::new(),
+            window_pid,
         };
         // Named keys a model uses, up front, so most batches never re-upload.
         for sym in [0xff0d, 0xff09, 0xff1b, 0xff08, 0xffff, 0xff51, 0xff52, 0xff53, 0xff54, 0xff55, 0xff56, 0xff50, 0xff57, 0x20] {
@@ -300,7 +369,22 @@ impl VirtualInput {
             .map_err(|e| format!("virtual input: the compositor dropped the connection: {e}"))
     }
 
+    /// Keys go to the focused window: on the user's desktop, refuse unless
+    /// the target window has keyboard focus (they may have switched away).
+    fn require_focus(&self) -> Result<(), String> {
+        let Some(pid) = self.window_pid else { return Ok(()) };
+        let active = hyprctl_json("activewindow")?;
+        if active["pid"].as_u64() == Some(pid as u64) {
+            Ok(())
+        } else {
+            Err("bad_command: the target window does not have keyboard focus; no key was sent".into())
+        }
+    }
+
     fn key(&mut self, keysym: u32, press: bool) -> Result<(), String> {
+        if press {
+            self.require_focus()?;
+        }
         if self.keymap.add(keysym) {
             if !self.held_keys.is_empty() {
                 // A new keymap while keys are down would leave them stuck.
@@ -333,16 +417,31 @@ impl VirtualInput {
         if !(0.0..=w).contains(&rx) || !(0.0..=h).contains(&ry) {
             return Err(format!("bad_command: point {x:.0},{y:.0} is outside the captured area"));
         }
+        // The point in the extent the pointer moves over: the captured area
+        // itself (a nested desktop, a fullscreen window), or the target
+        // window's place on the whole layout.
+        let (px, py, ew, eh) = match self.window_pid {
+            None => (rx, ry, w, h),
+            Some(pid) => {
+                let (win, layout) = window_and_layout(pid)?;
+                (
+                    win[0] - layout[0] + rx / w * win[2],
+                    win[1] - layout[1] + ry / h * win[3],
+                    layout[2],
+                    layout[3],
+                )
+            }
+        };
         // motion_absolute takes integers: scale the extent up so sub-point
         // positions on HiDPI screens are kept.
         const K: f64 = 16.0;
         let t = self.now();
         self.pointer.motion_absolute(
             t,
-            (rx * K).round() as u32,
-            (ry * K).round() as u32,
-            (w * K).round() as u32,
-            (h * K).round() as u32,
+            (px * K).round() as u32,
+            (py * K).round() as u32,
+            (ew * K).round() as u32,
+            (eh * K).round() as u32,
         );
         self.pointer.frame();
         Ok(())

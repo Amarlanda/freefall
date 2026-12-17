@@ -221,6 +221,8 @@ struct Walk<'a> {
     frame: [u32; 2],
     nodes: usize,
     listed: Vec<Listed>,
+    /// Factor applied to extents below a web document (see `node`).
+    web_scale: f64,
 }
 
 impl Walk<'_> {
@@ -249,9 +251,34 @@ impl Walk<'_> {
             return None;
         }
         let secure = info.secure();
+        // Chromium on a HiDPI Wayland output reports its web content in
+        // device pixels and its window in logical pixels (2x apart). A web
+        // document wider than the window region sets the factor for its
+        // subtree; it is computed from raw extents, so nested frames do not
+        // compound it.
+        let saved_scale = self.web_scale;
+        if info.role_name == "document web"
+            && let Some(e) = info.extents
+            && e[2] as f64 > self.region[2] * 1.25
+        {
+            self.web_scale = self.region[2] / e[2] as f64;
+        }
         let rect = info
             .extents
-            .map(|e| to_frame(e, self.region, self.frame))
+            .map(|e| {
+                let k = self.web_scale;
+                let e = if k != 1.0 {
+                    [
+                        (e[0] as f64 * k).round() as i32,
+                        (e[1] as f64 * k).round() as i32,
+                        (e[2] as f64 * k).round() as i32,
+                        (e[3] as f64 * k).round() as i32,
+                    ]
+                } else {
+                    e
+                };
+                to_frame(e, self.region, self.frame)
+            })
             .unwrap_or([0, 0, 0, 0]);
         let role_name = if secure {
             "password text".to_string()
@@ -276,6 +303,7 @@ impl Walk<'_> {
             children: Vec::new(),
         };
         if secure {
+            self.web_scale = saved_scale;
             return Some(a);
         }
         self.listed.push(Listed {
@@ -293,6 +321,7 @@ impl Walk<'_> {
                 a.children.push(c);
             }
         }
+        self.web_scale = saved_scale;
         Some(a)
     }
 }
@@ -328,6 +357,7 @@ pub fn read_tree(
         frame,
         nodes: 0,
         listed: Vec::new(),
+        web_scale: 1.0,
     };
     let mut roots = Vec::new();
     for app in &apps {

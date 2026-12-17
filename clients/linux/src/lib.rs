@@ -249,10 +249,18 @@ mod linux {
                 let input: Box<dyn Input> = if virtual_input {
                     let display = std::env::var("FREEFALL_INPUT_WAYLAND_DISPLAY").ok();
                     let output = std::env::var("FREEFALL_INPUT_OUTPUT").ok();
+                    // The user's own desktop with a bound window: map into
+                    // that window's place. Another compositor (the bench's
+                    // nested desktop): the capture is that whole desktop.
+                    let window_pid = match (&display, target) {
+                        (None, Some(t)) if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() => Some(t.pid),
+                        _ => None,
+                    };
                     Box::new(crate::vinput::VirtualInput::connect(
                         display.as_deref(),
                         output.as_deref(),
                         capture.bounds_out.clone(),
+                        window_pid,
                     )?)
                 } else if mode == Mode::Drive {
                     Box::new(portal_dbus::RemoteInput::new(session))
