@@ -33,7 +33,15 @@ fn e<E: std::fmt::Display>(err: E) -> String {
 
 pub struct DbusSource {
     conn: Connection,
+    /// The element last pressed and when: GTK ignores a second activation of
+    /// the same button while its ~250 ms press animation runs, so "9 9 9"
+    /// pressed 150 ms apart enters 99. See `do_action`.
+    last_press: Option<(ObjRef, std::time::Instant)>,
 }
+
+/// The gap kept between two presses of the same element (GTK's button
+/// ACTIVATE_TIMEOUT is 250 ms, plus a margin).
+const SAME_ELEMENT_GAP: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl DbusSource {
     /// Connect to the accessibility bus (its address comes from the session
@@ -68,7 +76,7 @@ impl DbusSource {
             .method_timeout(CALL_TIMEOUT)
             .build()
             .map_err(e)?;
-        Ok(DbusSource { conn })
+        Ok(DbusSource { conn, last_press: None })
     }
 
     fn call<B, R>(&self, dest: &str, path: &str, iface: &str, method: &str, body: &B) -> Result<R, String>
@@ -183,7 +191,16 @@ impl Source for DbusSource {
             .iter()
             .find_map(|p| names.get(*p).copied())
             .ok_or("bad_command: the element has no press action (click, press, activate, toggle, jump or open)")?;
+        if let Some((last, at)) = &self.last_press
+            && last == o
+        {
+            let since = at.elapsed();
+            if since < SAME_ELEMENT_GAP {
+                std::thread::sleep(SAME_ELEMENT_GAP - since);
+            }
+        }
         let ok: bool = self.call(&o.bus, &o.path, ACTION, "DoAction", &(index,))?;
+        self.last_press = Some((o.clone(), std::time::Instant::now()));
         if ok {
             Ok(())
         } else {

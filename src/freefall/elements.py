@@ -103,19 +103,31 @@ class ElementTable:
     def fits(self, width: int, height: int) -> bool:
         return (self.width, self.height) == (width, height)
 
-    def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS) -> list[str]:
+    def lines(
+        self, space: str = "pixels", limit: int = MAX_ELEMENTS, positions: bool = True, by_name: bool = False
+    ) -> list[str]:
         """Compact prompt lines: `#2 button "Search" @734,144`.
 
         The point is the element's centre in the coordinate space the model
         writes (pixels or the 0-1000 grid), so it can match ids to the image.
         """
         out = []
+        # by_name: the model presses by name (press "Name"), so a uniquely
+        # named element is listed without its #N; only a name shared by
+        # several elements, or an element with no name, keeps its number.
+        names: dict[str, int] = {}
+        if by_name:
+            for el in self.elements.values():
+                name = element_name(el)
+                if name:
+                    names[name] = names.get(name, 0) + 1
         for n, el in list(self.elements.items())[:limit]:
             cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
             if space == "norm1000":
                 cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))
             name = element_name(el)
-            line = f"#{n} {element_role(el)}"
+            numbered = not (by_name and name and names.get(name) == 1)
+            line = f"#{n} {element_role(el)}" if numbered else f"- {element_role(el)}"
             if name:
                 line += " " + quote(name[:PROMPT_VALUE_CHARS])
             value = el.get("value")
@@ -125,7 +137,7 @@ class ElementTable:
                 line += " (disabled)"
             if el.get("layer"):
                 line += f" (in open {el['layer']})"
-            out.append(f"{line} @{cx},{cy}")
+            out.append(f"{line} @{cx},{cy}" if positions else line)
         return out
 
     def state_text(self, limit: int = 40) -> str:

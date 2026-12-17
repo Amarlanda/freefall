@@ -198,6 +198,11 @@ class Config:
     max_turns: int = 0
     max_seconds: float = 120.0
     max_tokens: int = 600
+    # Element-only clients (Linux Background mode) also send the app's
+    # accessibility list every turn. Screenshots for the planner then:
+    # "always", "first" (turn 1 only) or "never". A local vision model spends
+    # most of each turn on the image, so "first" or "never" is far faster.
+    elements_only_images: str = "always"
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
@@ -507,6 +512,13 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
+    imgs = str(cfg.elements_only_images).strip().lower()
+    if imgs not in ("always", "first", "never"):
+        raise ConfigError(
+            f"elements_only_images must be always, first or never, not {cfg.elements_only_images!r} "
+            "(check FREEFALL_ELEMENTS_ONLY_IMAGES or the config file)"
+        )
+    cfg.elements_only_images = imgs
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):
         raise ConfigError(

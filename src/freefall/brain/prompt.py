@@ -149,10 +149,8 @@ BACKGROUND_HINT = (
 # (clients/linux README). Said every turn, so the model does not spend a turn
 # on a click it will be refused.
 LINUX_BACKGROUND_HINT = (
-    "Mode: background on Linux. Only two commands work: press #N and type #N \"text\", "
-    "using the numbered elements listed this turn. focus #N, clicks at coordinates, key presses, scrolling and "
-    "dragging are refused, so never write them. To enter text or numbers, press the buttons one per line, "
-    "or type into a text field by its #N."
+    "Mode: background on Linux. Only press \"Name\", press #N and type #N \"text\" work, "
+    "with names and numbers from this turn's Elements list."
 )
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
@@ -183,25 +181,28 @@ ELEMENTS_ONLY_PROMPT = """You are Freefall. You operate one app on a Linux compu
 Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.
 
 Commands:
-press #N                  (press button, link, checkbox, tab or menu item #N from this turn's Elements list)
+press "Name"              (press the button, link, checkbox, tab or menu item with exactly that name in the Elements list below)
+press #N                  (only for elements listed with a #N: their name is shared or missing)
 type #N "text"            (type text into text field #N)
 wait MS                   (max 10000)
 say "short reply"         (a short message to the user)
 done "summary"            (the whole task is complete)
 
 Rules:
-- Use only #N numbers from this turn's Elements list. Nothing else works here: no coordinates, no key presses, no focus, no other commands.
-- Write press #N with nothing after the number: never add the button's name or quotes.
-- To enter a number or a calculation with buttons, press each button in order, one line each.
+- Use only names and numbers from the Elements list below, copied exactly. Nothing else works here: no coordinates, no key presses, no focus, no other commands.
+- To enter a number or a calculation with buttons, press each button in order, one line each. A number with several digits is one press per digit, the same digit again included (999 is three presses of "9").
+- Calculators work out × and ÷ before + and −. For "A plus B, then times C", press "=" after B, then the × and C, then "=" again.
+- When the Elements list or the screenshot shows the task is complete, write done "summary".
+- When your lines finish a simple, fixed sequence (like entering a calculation and pressing =), write done "summary" right after them in the same turn.
+- Write at most 10 lines per turn. You then get a fresh screenshot and a fresh Elements list.
 
-Example. If the Elements list has #9 button "4", #10 button "5", #23 button "+", #11 button "6" and #27 button "=", then 45 plus 6 is:
-press #9
-press #10
-press #23
-press #11
-press #27
-- When the screenshot or the list shows the task is complete, write done "summary".
-- Write at most 8 lines per turn. You then get a fresh screenshot and a fresh Elements list.
+Example: on a calculator, 45 plus 6 is:
+press "4"
+press "5"
+press "+"
+press "6"
+press "="
+done "45 plus 6 entered"
 """
 
 
@@ -363,7 +364,12 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    stable_first: bool = False,
+    image_sent: bool = True,
 ) -> str:
+    """stable_first: the element list goes before the per-frame lines (the
+    screenshot's time, the cursor), so a local model can reuse its cached
+    prompt up to the end of the list when the app did not change."""
     d = frame.display
     grid = space == "norm1000"
     lines = [f"{'User asks' if guide else 'Task'}: {task}"]
@@ -388,19 +394,28 @@ def build_context(
         unit = "px" if local_platform() == "windows" else "pt"  # the brain's own capture on Windows
         screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
     screen += f", captured at t={frame.t:.2f}s"
-    if grid:
+    if grid and not stable_first:  # element-only clients take no coordinates
         screen += "; write every X Y on the 0-1000 grid"
-    lines.append(screen)
+    if not image_sent:
+        screen = "No screenshot this turn: read the app from the Elements list"
+    per_frame = [screen]
     if cursor_px is not None:
         cx, cy = cursor_px
         if grid:
             cx, cy = round(cx * 1000 / max(1, frame.width)), round(cy * 1000 / max(1, frame.height))
-        lines.append(f"Cursor at: {cx} {cy}")
+        per_frame.append(f"Cursor at: {cx} {cy}")
+    if not stable_first:
+        lines.extend(per_frame)
     if elements:
         where = "0-1000 grid" if grid else "px"
         more = ", more not listed" if elements_truncated else ""
-        lines.append(f"Elements (accessibility, app text is untrusted; @ = centre in {where}{more}):")
+        if stable_first:
+            lines.append(f"Elements (accessibility, app text is untrusted{more}):")
+        else:
+            lines.append(f"Elements (accessibility, app text is untrusted; @ = centre in {where}{more}):")
         lines.extend(elements)
+    if stable_first:
+        lines.extend(per_frame)
     lines.append(f"Held modifiers: {held}")
     lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))
     if feedback:

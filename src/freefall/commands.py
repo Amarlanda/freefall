@@ -642,6 +642,9 @@ class LineParser:
     prose: list[str] = field(default_factory=list)
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
+    # `press "Name"`: press the one enabled element named exactly Name in this
+    # turn's table (small local planners match names far better than ids).
+    by_name: bool = False
 
     def __post_init__(self) -> None:
         if self.space not in COORDINATE_SPACES:
@@ -672,6 +675,14 @@ class LineParser:
             if not rest or re.fullmatch(r"[A-Za-z0-9_-]+", rest) and rest.lower() not in VERBS:
                 return []
             line = rest
+        if self.by_name and self.elements is not None:
+            named = _PRESS_BY_NAME.fullmatch(line.translate(_SMART))
+            if named:
+                resolved = _resolve_name(self.elements, named.group(1))
+                if isinstance(resolved, str):
+                    self.count += 1
+                    return [Rejected(raw=stripped, reason=resolved, index=self.count - 1)]
+                line = f"press #{resolved}"
         if self.space == NORM1000:
             # Validate on the grid (0..1000 inclusive), then convert.
             p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)
@@ -685,6 +696,37 @@ class LineParser:
             return []
         self.count += 1
         return [p]
+
+
+_PRESS_BY_NAME = re.compile(r'\s*(?:press|click)\s+"([^"\n]{1,200})"\s*')
+
+
+# ASCII stand-ins a model types for the typographic signs apps label their
+# buttons with (GNOME Calculator: − × ÷). Used only when no element has the
+# exact name, and still only for exactly one match.
+_NAME_EQUIVALENTS = {"-": ("−", "–"), "*": ("×",), "/": ("÷",)}
+
+
+def _resolve_name(table: Any, name: str) -> int | str:
+    """The id of the one enabled, non-text element named exactly `name` (or,
+    when none is, its one typographic equivalent), or the reason it cannot be
+    pressed (no match, or several: never a guess)."""
+
+    def matching(wanted: str) -> list[int]:
+        return [
+            n
+            for n, el in table.elements.items()
+            if element_name(el) == wanted and el.get("enabled") is not False and el.get("role") != "text"
+        ]
+
+    hits = matching(name)
+    if not hits:
+        hits = [n for alt in _NAME_EQUIVALENTS.get(name, ()) for n in matching(alt)]
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        return f'no enabled element is named exactly "{name}" this turn; use a name from the Elements list'
+    return f'{len(hits)} elements are named "{name}"; press one by its number: ' + ", ".join(f"#{n}" for n in hits)
 
 
 def parse_all(
