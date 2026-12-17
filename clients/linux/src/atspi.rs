@@ -299,15 +299,26 @@ impl Walk<'_> {
 
 /// Walk the target's applications into nodes (rects in frame pixels), and
 /// the objects behind every listable node.
+/// `window_relative`: the frame shows the target's window and its extents
+/// are not screen coordinates (Wayland: an app does not know where it is on
+/// screen, and reports logical pixels while the capture is in buffer pixels,
+/// 2x apart on a HiDPI output). Extents are then mapped against the app's own
+/// showing window, read from the same tree, instead of the capture's region.
 pub fn read_tree(
     src: &mut dyn Source,
     target: TargetBinding,
     probe: &dyn ProcessProbe,
     region: [f64; 4],
     frame: [u32; 2],
+    window_relative: bool,
 ) -> Result<(Vec<AxNode>, Vec<Listed>), String> {
     let apps = target_apps(src, target, probe)?;
     let buses = apps.iter().map(|a| (a.bus.clone(), true)).collect();
+    let region = if window_relative {
+        app_window(src, &apps).unwrap_or(region)
+    } else {
+        region
+    };
     let mut w = Walk {
         src,
         target,
@@ -325,6 +336,26 @@ pub fn read_tree(
         }
     }
     Ok((roots, w.listed))
+}
+
+/// The extents of the first showing, sized top-level window of the target's
+/// applications: `[x, y, w, h]` in the app's own coordinates.
+fn app_window(src: &mut dyn Source, apps: &[ObjRef]) -> Option<[f64; 4]> {
+    for app in apps {
+        for child in src.children(app).unwrap_or_default() {
+            let Ok(info) = src.info(&child) else { continue };
+            if !has_state(&info.states, state::SHOWING) {
+                continue;
+            }
+            if let Some(e) = info.extents
+                && e[2] > 0
+                && e[3] > 0
+            {
+                return Some([e[0] as f64, e[1] as f64, e[2] as f64, e[3] as f64]);
+            }
+        }
+    }
+    None
 }
 
 /// The listed object an element of the table refers to (same role, title,
@@ -619,7 +650,7 @@ pub mod tests {
         let target = TargetBinding { pid: 10, start_time: 7 };
         let probe = Alive(HashMap::from([(10, 7), (20, 9)]));
         // Frame shows global [100,100,400,300] at 800x600 (scale 2).
-        let (roots, listed) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600]).unwrap();
+        let (roots, listed) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600], false).unwrap();
         assert!(
             bus.info_reads.iter().all(|o| o.bus != ":1.9"),
             "the other app's objects are never read, even embedded"
@@ -671,7 +702,7 @@ pub mod tests {
             pid: 10,
             start_time: 99,
         };
-        let (roots, listed) = read_tree(&mut bus, reused, &probe, [0.0, 0.0, 10.0, 10.0], [10, 10]).unwrap();
+        let (roots, listed) = read_tree(&mut bus, reused, &probe, [0.0, 0.0, 10.0, 10.0], [10, 10], false).unwrap();
         assert!(roots.is_empty() && listed.is_empty() && bus.info_reads.is_empty());
     }
 

@@ -58,6 +58,8 @@ ACTIONABLE = {
 }
 
 
+# Roles that only show content (no action); controls_only leaves them out.
+CONTENT_ROLES = frozenset({"text", "image", "statictext", "heading", "paragraph"})
 # Roles that take text: the list keeps their #N, which type #N needs.
 TYPED_ROLES = frozenset({"field", "combobox", "textfield", "textarea", "searchfield", "terminal"})
 
@@ -108,7 +110,12 @@ class ElementTable:
         return (self.width, self.height) == (width, height)
 
     def lines(
-        self, space: str = "pixels", limit: int = MAX_ELEMENTS, positions: bool = True, by_name: bool = False
+        self,
+        space: str = "pixels",
+        limit: int = MAX_ELEMENTS,
+        positions: bool = True,
+        by_name: bool = False,
+        controls_only: bool = False,
     ) -> list[str]:
         """Compact prompt lines: `#2 button "Search" @734,144`.
 
@@ -125,7 +132,12 @@ class ElementTable:
                 name = element_name(el)
                 if name:
                     names[name] = names.get(name, 0) + 1
-        for n, el in list(self.elements.items())[:limit]:
+        items = list(self.elements.items())
+        if controls_only:
+            # The screenshot shows the text; the list only needs what can be
+            # pressed or typed into (a smaller prompt is a faster turn).
+            items = [(n, el) for n, el in items if element_role(el) not in CONTENT_ROLES]
+        for n, el in items[:limit]:
             cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
             if space == "norm1000":
                 cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))

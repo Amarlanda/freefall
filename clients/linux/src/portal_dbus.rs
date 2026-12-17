@@ -452,6 +452,9 @@ pub struct PortalCapture {
     frames: Box<dyn FrameSource>,
     /// Private mode: the app instance the user picked the window for.
     target: Option<TargetBinding>,
+    /// The stream's bounds at the last grab, shared with an input backend
+    /// that maps points onto the captured area (vinput).
+    pub bounds_out: Rc<std::cell::Cell<Option<[f64; 4]>>>,
 }
 
 impl PortalCapture {
@@ -460,6 +463,7 @@ impl PortalCapture {
             session,
             frames,
             target,
+            bounds_out: Rc::new(std::cell::Cell::new(None)),
         }
     }
 
@@ -517,6 +521,7 @@ impl Capture for PortalCapture {
             waited += 1;
         };
         let bounds = self.bounds().ok_or("unknown stream size")?;
+        self.bounds_out.set(Some(bounds));
         let rgb = pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format)?;
         let full = Canvas {
             width: f.width,

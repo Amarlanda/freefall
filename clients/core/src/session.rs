@@ -322,7 +322,18 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = !self.stopped
+                    && match self.cfg.confirm {
+                        ConfirmPolicy::Approve => true,
+                        ConfirmPolicy::Deny => false,
+                        ConfirmPolicy::Ask => match crate::safety::ask_person(&r.summary, 55) {
+                            Ok(yes) => yes,
+                            Err(e) => {
+                                self.log.push(format!("confirm could not ask: {e}"));
+                                false
+                            }
+                        },
+                    };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,

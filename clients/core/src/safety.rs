@@ -132,6 +132,25 @@ pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// Ask the person at the machine (Linux: a desktop notification with
+    /// Approve and Deny; no answer within the brain's timeout is Deny).
+    Ask,
+}
+
+/// Ask the person to approve one risky step. Linux: `notify-send` with two
+/// actions, waiting up to `timeout_s`. Anything but a clear Approve (no
+/// answer, notification daemon missing, an error) is a refusal, and it is
+/// logged by the caller.
+pub fn ask_person(summary: &str, timeout_s: u64) -> Result<bool, String> {
+    let out = std::process::Command::new("timeout")
+        .arg(timeout_s.to_string())
+        .arg("notify-send")
+        .args(["--app-name=Freefall", "--urgency=critical", "--action=approve=Approve", "--action=deny=Deny"])
+        .arg("Freefall asks before this step")
+        .arg(summary)
+        .output()
+        .map_err(|e| format!("notify-send: {e}"))?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim() == "approve")
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?

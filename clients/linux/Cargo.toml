@@ -29,6 +29,11 @@ x11rb = { version = "=0.13.2", default-features = false, features = ["composite"
 # AT-SPI and the xdg-desktop-portal over D-Bus, pure Rust, blocking API.
 zbus = { version = "=5.13.2", default-features = false, features = ["blocking-api", "async-io"] }
 pipewire = { version = "=0.9.2", optional = true }
+# Drive mode on wlroots-style compositors (Hyprland has no RemoteDesktop
+# portal): the wlr virtual pointer and the virtual keyboard. Pure Rust.
+wayland-client = "=0.31.15"
+wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
+wayland-protocols-misc = { version = "=0.3.12", features = ["client"] }
 serde.workspace = true
 
 [dev-dependencies]

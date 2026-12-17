@@ -10,6 +10,7 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import sys
 import time
@@ -118,6 +119,27 @@ def sends_keys(cmd: Command) -> bool:
     if cmd.verb in ("type", "press", "el_type", "el_press"):
         return True
     return cmd.verb == "hold" and cmd.args.get("key") != "mouse"
+
+
+# Linux Drive mode: the screenshot carries the page; the list keeps at most
+# this many pressable controls (each line is ~25 prompt tokens; a browser's
+# own toolbar and extension buttons take ~25 of them).
+DRIVE_ELEMENTS = 100
+# Drive mode: seconds to let a page settle after a turn that ended on a page
+# change, before the next screenshot is taken for the planner.
+PAGE_SETTLE_S = 1.5
+
+
+def drive_elements() -> int:
+    """FREEFALL_DRIVE_ELEMENTS overrides DRIVE_ELEMENTS (0: no list, the
+    planner works from the screenshot alone). A bad value fails loudly."""
+    raw = os.environ.get("FREEFALL_DRIVE_ELEMENTS", "").strip()
+    if not raw:
+        return DRIVE_ELEMENTS
+    n = int(raw)
+    if not 0 <= n <= 150:
+        raise ValueError(f"FREEFALL_DRIVE_ELEMENTS must be 0..150, got {raw!r}")
+    return n
 
 
 @dataclass
@@ -526,6 +548,15 @@ class Brain:
         """The client acts only on accessibility elements (Linux Background
         mode): short prompt, press "Name" allowed, no pointer or keys."""
         return self.cfg.background and resolve_platform(self.cfg.platform) == "linux"
+
+    def _linux_drive(self) -> bool:
+        """Drive mode on Linux: the real mouse and keyboard, short prompt."""
+        return (
+            resolve_platform(self.cfg.platform) == "linux"
+            and not self.cfg.background
+            and not self.cfg.dry_run
+            and not self.cfg.guide
+        )
 
     def _cursor_px(self, frame: Frame) -> tuple[int, int] | None:
         if not self.cursor or frame.display is None:
@@ -1305,6 +1336,9 @@ class Brain:
         else:
             verdict = await self._finalize(cmd, await assessment)
         timing.extra["verdict"] = verdict.action
+        if verdict.reason:
+            # Why the gate allowed, asked or refused, for the run log and metrics.
+            timing.extra["verdict_reason"] = verdict.reason[:200]
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
         if verdict.risk is not None:
@@ -1358,6 +1392,8 @@ class Brain:
             again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
             verdict = await self._finalize(cmd, again)
             timing.extra["verdict"] = verdict.action
+            if verdict.reason:
+                timing.extra["verdict_reason"] = verdict.reason[:200]
             timing.extra["risk_backend"] = verdict.backend
             if verdict.risk is not None:
                 timing.extra["risk"] = round(verdict.risk, 3)
@@ -1604,6 +1640,12 @@ class Brain:
         return self.frames_held is not None and self.frames_held() is not None
 
     async def _turn(self, turn: int) -> tuple[int, bool]:
+        if self._linux_drive() and getattr(self, "_page_changed", False):
+            # Drive mode: the last turn ended on a page change (Return, a
+            # link). A half-loaded page shows the old screen or an empty one
+            # and the planner acts on it; give it a moment to settle first.
+            self._page_changed = False
+            await asyncio.sleep(PAGE_SETTLE_S)
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
@@ -1657,17 +1699,19 @@ class Brain:
             elements=(
                 table.lines(self.space, positions=False, by_name=True)
                 if self._elements_only()
+                else (table.lines(self.space, by_name=True, controls_only=True, limit=drive_elements()) or None)
+                if self._linux_drive()
                 else table.lines(self.space)
             )
             if table
             else None,
-            stable_first=self._elements_only(),
+            stable_first=self._elements_only() or self._linux_drive(),
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
         stable_elements = None
-        if self._elements_only() and parts.get("elements"):
+        if (self._elements_only() or self._linux_drive()) and parts.get("elements"):
             # Element-only clients: the list goes in the system message, before
             # the image, so a local server keeps it cached while the app does
             # not change (everything after the image is evaluated again).
@@ -1703,6 +1747,7 @@ class Brain:
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
             elements_only=self._elements_only(),
+            linux_drive=self._linux_drive(),
         )
         if stable_elements:
             more = ", more not listed" if table and table.truncated else ""
@@ -1730,7 +1775,9 @@ class Brain:
             height=frame.height,
             space=self.space,
             elements=table if table else None,
-            by_name=self._elements_only(),
+            by_name=self._elements_only() or self._linux_drive(),
+            name_clicks=self._linux_drive(),
+            end_on_page_change=self._linux_drive(),
         )
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
@@ -1763,6 +1810,7 @@ class Brain:
         stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
+        cut = False
         text_parts: list[str] = []
 
         done_queued = False
@@ -1831,6 +1879,14 @@ class Brain:
                     parsed = parser.feed(chunk)
                     handle(parsed, now, line_start)
                     line_start = now if parser.buffer.strip() else None
+                    if parser.ended:
+                        # Drive mode: the page changes; whatever the model
+                        # writes next was planned for the old page. Close the
+                        # stream now instead of waiting for it.
+                        cut = True
+                        self._page_changed = True
+                        self._log("turn_cut", turn=turn, why="page change")
+                        break
                 else:
                     parser.feed(chunk)
             else:
@@ -1841,6 +1897,8 @@ class Brain:
                     self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
                 else:
                     handle(parser.flush(), self.clock.now(), line_start)
+                    if parser.ended:
+                        self._page_changed = True  # the page change was the last line
             queue.put_nowait(None)
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
@@ -1862,7 +1920,7 @@ class Brain:
             if replan_task:
                 replan_task.cancel()
             aclose = getattr(stream, "aclose", None)
-            if stopped and aclose:
+            if (stopped or cut) and aclose:
                 try:
                     await aclose()
                 except Exception:

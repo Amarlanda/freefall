@@ -46,6 +46,8 @@ pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pw;
 #[cfg(target_os = "linux")]
+pub mod vinput;
+#[cfg(target_os = "linux")]
 pub mod x11;
 
 use freefall_client_core::backend::Backends;
@@ -206,7 +208,7 @@ mod linux {
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi),
+                        ax: ax_backend(atspi, false),
                         input,
                         probe: Box::new(ProcProbe),
                     },
@@ -228,12 +230,31 @@ mod linux {
                     ),
                     None => "screen".to_string(),
                 };
-                let mut session =
-                    portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive, &token_key)?;
+                // Drive mode on Hyprland (no RemoteDesktop portal): screen
+                // capture from the portal, input through the wlr virtual
+                // pointer and keyboard. FREEFALL_INPUT=virtual forces it
+                // elsewhere; FREEFALL_INPUT_WAYLAND_DISPLAY points the input at
+                // another compositor (the bench's nested test desktop).
+                let virtual_input = mode == Mode::Drive
+                    && (std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+                        || std::env::var("FREEFALL_INPUT").as_deref() == Ok("virtual"));
+                let mut session = portal_dbus::Portal::connect()?.start(
+                    target.is_some(),
+                    mode == Mode::Drive && !virtual_input,
+                    &token_key,
+                )?;
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, session.stream.node)?;
                 let session = std::rc::Rc::new(session);
                 let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target);
-                let input: Box<dyn Input> = if mode == Mode::Drive {
+                let input: Box<dyn Input> = if virtual_input {
+                    let display = std::env::var("FREEFALL_INPUT_WAYLAND_DISPLAY").ok();
+                    let output = std::env::var("FREEFALL_INPUT_OUTPUT").ok();
+                    Box::new(crate::vinput::VirtualInput::connect(
+                        display.as_deref(),
+                        output.as_deref(),
+                        capture.bounds_out.clone(),
+                    )?)
+                } else if mode == Mode::Drive {
                     Box::new(portal_dbus::RemoteInput::new(session))
                 } else {
                     Box::new(input::ElementsOnly)
@@ -250,7 +271,7 @@ mod linux {
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi),
+                        ax: ax_backend(atspi, true),
                         input,
                         probe: Box::new(ProcProbe),
                     },
@@ -261,9 +282,13 @@ mod linux {
         }
     }
 
-    fn ax_backend(atspi: Option<atspi_dbus::DbusSource>) -> Box<dyn Accessibility> {
+    fn ax_backend(atspi: Option<atspi_dbus::DbusSource>, window_relative: bool) -> Box<dyn Accessibility> {
         match atspi {
-            Some(src) => Box::new(ax::AtspiAx::new(src, Box::new(ProcProbe))),
+            Some(src) => {
+                let mut ax = ax::AtspiAx::new(src, Box::new(ProcProbe));
+                ax.window_relative = window_relative;
+                Box::new(ax)
+            }
             None => Box::new(NoAccessibility),
         }
     }

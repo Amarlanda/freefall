@@ -645,6 +645,14 @@ class LineParser:
     # `press "Name"`: press the one enabled element named exactly Name in this
     # turn's table (small local planners match names far better than ids).
     by_name: bool = False
+    # Drive mode: press "Name" becomes a real click at the element's centre
+    # (the person-like way; an accessibility action may not navigate).
+    name_clicks: bool = False
+    # Drive mode: a line that changes the page (Return, a named link or
+    # button) ends the turn; later lines were planned against the old page,
+    # so they are set aside (kept in `prose`, marked) instead of run.
+    end_on_page_change: bool = False
+    ended: bool = False
 
     def __post_init__(self) -> None:
         if self.space not in COORDINATE_SPACES:
@@ -675,6 +683,26 @@ class LineParser:
             if not rest or re.fullmatch(r"[A-Za-z0-9_-]+", rest) and rest.lower() not in VERBS:
                 return []
             line = rest
+        if self.ended and stripped:
+            self.prose.append(f"[not run: planned after a page change] {stripped}")
+            return []
+        page_change = self.end_on_page_change and bool(
+            _PAGE_CHANGE.fullmatch(line.translate(_SMART))
+        )
+        if self.name_clicks and self.elements is not None:
+            # Drive mode: type #N "text" is a real click on the field, then
+            # real typing (apps such as Chromium take no accessibility text).
+            typed = _TYPE_INTO.fullmatch(line.translate(_SMART))
+            if typed:
+                el = self.elements.get(int(typed.group(1)))
+                if el is None:
+                    self.count += 1
+                    return [Rejected(raw=stripped, reason=f"no element #{typed.group(1)} in the table", index=self.count - 1)]
+                cx, cy = el["x"] + el["w"] / 2, el["y"] + el["h"] / 2
+                if self.space == NORM1000:
+                    tw, th = max(1, self.elements.width), max(1, self.elements.height)
+                    cx, cy = cx * 1000 / tw, cy * 1000 / th
+                return self._line(f"click {round(cx)} {round(cy)}") + self._line(f'type "{typed.group(2)}"')
         if self.by_name and self.elements is not None:
             named = _PRESS_BY_NAME.fullmatch(line.translate(_SMART))
             if named:
@@ -682,7 +710,15 @@ class LineParser:
                 if isinstance(resolved, str):
                     self.count += 1
                     return [Rejected(raw=stripped, reason=resolved, index=self.count - 1)]
-                line = f"press #{resolved}"
+                el = self.elements.get(resolved) if self.name_clicks else None
+                if el is not None:
+                    cx, cy = el["x"] + el["w"] / 2, el["y"] + el["h"] / 2
+                    if self.space == NORM1000:
+                        tw, th = max(1, self.elements.width), max(1, self.elements.height)
+                        cx, cy = cx * 1000 / tw, cy * 1000 / th
+                    line = f"click {round(cx)} {round(cy)}"
+                else:
+                    line = f"press #{resolved}"
         if self.space == NORM1000:
             # Validate on the grid (0..1000 inclusive), then convert.
             p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)
@@ -695,9 +731,15 @@ class LineParser:
                 self.prose.append(stripped)
             return []
         self.count += 1
+        if page_change and isinstance(p, Command):
+            self.ended = True
         return [p]
 
 
+# Lines after which the screen is a new page: Return/Enter (any modifiers)
+# and pressing a named element (a link or a button).
+_PAGE_CHANGE = re.compile(r'\s*(?:press\s+(?:[a-z]+\+)*(?:return|enter)|(?:press|click)\s+"[^"\n]+")\s*', re.I)
+_TYPE_INTO = re.compile(r'\s*type\s+#(\d+)\s+"((?:[^"\\\n]|\\.)*)"\s*')
 _PRESS_BY_NAME = re.compile(r'\s*(?:press|click)\s+"([^"\n]{1,200})"\s*')
 
 
