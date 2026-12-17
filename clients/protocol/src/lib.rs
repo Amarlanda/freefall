@@ -290,6 +290,12 @@ pub struct AxElement {
     pub y: i64,
     pub w: i64,
     pub h: i64,
+    /// Client-only, never on the wire: how many earlier rows of the same table
+    /// look identical (role, title, label, rect). Toolkits that report poor
+    /// geometry (Chromium on Wayland) give many elements one rect; the client
+    /// uses this to act on the same object the table listed.
+    #[serde(skip)]
+    pub ordinal: u32,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

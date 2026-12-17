@@ -176,21 +176,23 @@ impl Source for DbusSource {
     }
 
     fn do_action(&mut self, o: &ObjRef, preferred: &[&str]) -> Result<(), String> {
-        let actions: Vec<(String, String, String)> = self.call(&o.bus, &o.path, ACTION, "GetActions", &())?;
-        if actions.is_empty() {
+        // GetActions gives localized names, which Chromium leaves empty; the
+        // plain names come from GetName(i).
+        let count: i32 = self.prop(&o.bus, &o.path, ACTION, "NActions")?;
+        if count <= 0 {
             return Err("bad_command: the element has no action".into());
         }
-        let names: HashMap<String, i32> = actions
-            .iter()
-            .enumerate()
-            .map(|(i, a)| (a.0.to_lowercase(), i as i32))
-            .collect();
+        let mut names: HashMap<String, i32> = HashMap::new();
+        for i in 0..count {
+            let name: String = self.call(&o.bus, &o.path, ACTION, "GetName", &(i,))?;
+            names.entry(name.to_lowercase()).or_insert(i);
+        }
         // Only a known press-like action: the first action of an unknown
         // element could do anything (delete, expand, open a menu).
         let index = preferred
             .iter()
             .find_map(|p| names.get(*p).copied())
-            .ok_or("bad_command: the element has no press action (click, press, activate, toggle, jump or open)")?;
+            .ok_or("bad_command: the element has no press action (click, press, activate, toggle, jump, open, doDefault or clickAncestor)")?;
         if let Some((last, at)) = &self.last_press
             && last == o
         {
@@ -218,6 +220,12 @@ impl Source for DbusSource {
     }
 
     fn insert_text(&mut self, o: &ObjRef, text: &str) -> Result<(), String> {
+        // Chromium exposes its fields (address bar, web inputs) with Text but
+        // no EditableText: say so, instead of a D-Bus UnknownMethod.
+        let ifaces: Vec<String> = self.call(&o.bus, &o.path, ACCESSIBLE, "GetInterfaces", &())?;
+        if !ifaces.iter().any(|i| i == EDITABLE) {
+            return Err("bad_command: this field takes no typed text through accessibility (no EditableText)".into());
+        }
         let caret: i32 = self.prop(&o.bus, &o.path, TEXT, "CaretOffset").unwrap_or(-1);
         let position = if caret >= 0 {
             caret

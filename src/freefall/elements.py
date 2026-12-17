@@ -58,6 +58,10 @@ ACTIONABLE = {
 }
 
 
+# Roles that take text: the list keeps their #N, which type #N needs.
+TYPED_ROLES = frozenset({"field", "combobox", "textfield", "textarea", "searchfield", "terminal"})
+
+
 def _printable_chars(text: str) -> Iterator[str]:
     for ch in text:
         if ch.isprintable():
@@ -126,7 +130,8 @@ class ElementTable:
             if space == "norm1000":
                 cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))
             name = element_name(el)
-            numbered = not (by_name and name and names.get(name) == 1)
+            # Fields keep their number: type #N "text" needs it.
+            numbered = not (by_name and name and names.get(name) == 1 and element_role(el) not in TYPED_ROLES)
             line = f"#{n} {element_role(el)}" if numbered else f"- {element_role(el)}"
             if name:
                 line += " " + quote(name[:PROMPT_VALUE_CHARS])

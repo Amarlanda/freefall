@@ -339,8 +339,9 @@ RECOVERY_HINTS = {
     "and ask the user to switch to Drive mode.",
     # The Linux client in Background mode acts on accessibility elements only
     # and refuses (posting nothing) any pointer, key or focus line.
-    "bad_command": "this mode only runs press #N and type #N \"text\", with N from this turn's Elements list. "
-    "No coordinates, keys or focus. Write press #N lines instead.",
+    "bad_command": "the app refused that line and nothing was done (the reason is in the error). This mode only "
+    "runs press \"Name\", press #N and type #N \"text\" with names and numbers from this turn's Elements list. "
+    "If a field takes no typed text, reach the goal through links and buttons instead.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it

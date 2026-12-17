@@ -160,7 +160,18 @@ pub const MAX_NODES: usize = 3000;
 pub const MAX_DEPTH: usize = 48;
 pub const MAX_TEXT: i32 = 500;
 /// Actions tried in order for `press #N`.
-pub const PRESS_ACTIONS: [&str; 6] = ["click", "press", "activate", "toggle", "jump", "open"];
+// Chromium names its default action "doDefault" (Back, Forward) and
+// "clickAncestor" (an element inside a clickable one); names are lowercased.
+pub const PRESS_ACTIONS: [&str; 8] = [
+    "click",
+    "press",
+    "activate",
+    "toggle",
+    "jump",
+    "open",
+    "dodefault",
+    "clickancestor",
+];
 
 /// One listed element and the object it came from (for acting on it).
 #[derive(Debug, Clone, PartialEq)]
@@ -318,16 +329,20 @@ pub fn read_tree(
 
 /// The listed object an element of the table refers to (same role, title,
 /// label and rect as the last walk saw).
+/// `ordinal`: which of several identical-looking objects (0 = the first in
+/// walk order), as the table numbered them.
 pub fn find<'a>(
     listed: &'a [Listed],
     role: &str,
     title: Option<&String>,
     label: Option<&String>,
     rect: [i64; 4],
+    ordinal: u32,
 ) -> Option<&'a Listed> {
     listed
         .iter()
-        .find(|l| l.role == role && l.title.as_ref() == title && l.label.as_ref() == label && l.rect == rect)
+        .filter(|l| l.role == role && l.title.as_ref() == title && l.label.as_ref() == label && l.rect == rect)
+        .nth(ordinal as usize)
 }
 
 #[cfg(test)]
@@ -646,9 +661,9 @@ pub mod tests {
                 ("button", "Plug".to_string(), None, [20, 220, 160, 60]),
             ]
         );
-        let go = find(&listed, "button", Some(&"Go".to_string()), None, [20, 140, 160, 60]).unwrap();
+        let go = find(&listed, "button", Some(&"Go".to_string()), None, [20, 140, 160, 60], 0).unwrap();
         assert_eq!(go.obj, obj(":1.5", "/go"));
-        assert!(find(&listed, "field", Some(&"Password".to_string()), None, [20, 80, 400, 48]).is_none());
+        assert!(find(&listed, "field", Some(&"Password".to_string()), None, [20, 80, 400, 48], 0).is_none());
 
         // A reused pid (other start time) reads nothing at all.
         let mut bus = FakeBus::fixture();

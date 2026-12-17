@@ -262,11 +262,23 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
     }
     found.sort_by_key(|(g, n)| (*g, n.rect[1], n.rect[0]));
     let truncated = found.len() > MAX_ELEMENTS;
+    // The stable sort keeps walk order among rows that look identical, so the
+    // k-th identical row is the k-th identical object of the client's walk.
+    let mut seen: Vec<(&str, Option<&str>, Option<&str>, [i64; 4])> = Vec::new();
     let table = found
         .into_iter()
         .take(MAX_ELEMENTS)
         .enumerate()
-        .map(|(i, (_, n))| AxElement {
+        .map(|(i, (_, n))| {
+            let key = (n.role.as_str(), n.title.as_deref(), n.label.as_deref(), n.rect);
+            let ordinal = seen.iter().filter(|k| **k == key).count() as u32;
+            seen.push(key);
+            (i, n, ordinal)
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|(i, n, ordinal)| AxElement {
+            ordinal,
             n: Some(i as u32 + 1),
             role: n.role.clone(),
             title: n.title.clone(),

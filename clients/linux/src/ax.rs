@@ -46,6 +46,7 @@ impl<S: Source> Accessibility for AtspiAx<S> {
             element.title.as_ref(),
             element.label.as_ref(),
             rect,
+            element.ordinal,
         )
         .ok_or("stale_target")?
         .obj

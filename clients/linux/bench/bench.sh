@@ -10,6 +10,8 @@
 set -euo pipefail
 LABEL="$1"; PROVIDER="$2"; WIDTH="${3:-1920}"; INTERVAL="${4:-1000}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# The label becomes part of paths and of a compositor command line.
+[[ "$LABEL" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad label ${LABEL@Q}: use letters, digits, . _ -" >&2; exit 2; }
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/freefall-bench"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 RUN="$STATE/runs/$STAMP-$LABEL"
@@ -21,7 +23,7 @@ mkdir -p "$RUN"
 log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$RUN/bench.log" >&2; }
 die() { log "FAIL: $*"; exit 1; }
 # Any other failing command ends the run loudly, with its line.
-trap 'log "FAIL: command failed at line $LINENO: $BASH_COMMAND"' ERR
+trap '[[ $- == *e* ]] && log "FAIL: command failed at line $LINENO: $BASH_COMMAND"' ERR
 
 [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || die "not in a Hyprland session"
 # The user's own xdph.conf, saved the first time; a run killed outright (no
@@ -52,7 +54,7 @@ cleanup() {
 trap cleanup EXIT
 
 log "run $LABEL provider=$PROVIDER width=$WIDTH interval=${INTERVAL}ms"
-echo "org.gnome.Calculator" > "$STATE/pick-class"
+echo "class:org.gnome.Calculator" > "$STATE/pick-target"
 sed "s|custom_picker_binary = .*|custom_picker_binary = $HERE/auto-picker.sh|" "$USER_XDPH" > "$XDPH"
 systemctl --user restart xdg-desktop-portal-hyprland xdg-desktop-portal
 pgrep -f '^gnome-calculator' >/dev/null && die "a Calculator is already running"

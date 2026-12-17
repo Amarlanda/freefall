@@ -38,7 +38,9 @@ class Telemetry:
     def event(self, type_: str, **fields: Any) -> None:
         if not self._fh:
             return
-        rec = {"t": round(self.clock.now(), 4), "type": type_, **fields}
+        # wall: Unix time, so a run's events can be lined up with outside
+        # records (a screen recording, the model server's own log).
+        rec = {"t": round(self.clock.now(), 4), "wall": round(time.time(), 4), "type": type_, **fields}
         self._fh.write(json.dumps(rec, default=str) + "\n")
         self._fh.flush()
 

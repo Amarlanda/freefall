@@ -192,6 +192,8 @@ Rules:
 - Use only names and numbers from the Elements list below, copied exactly. Nothing else works here: no coordinates, no key presses, no focus, no other commands.
 - To enter a number or a calculation with buttons, press each button in order, one line each. A number with several digits is one press per digit, the same digit again included (999 is three presses of "9").
 - Enter a calculation in the order it is written: the first number, then the operator, then the second number, then "=". Never press an operator before the first number.
+- There is no Enter or other key. To search or fill a form: type #N "text" into the field (fields are always listed with a #N), then press the form's button, such as press "Search".
+- To open a page, press its link by name. After a page changes, wait for the next turn's list before pressing what is on the new page.
 - Calculators work out × and ÷ before + and −. For "A plus B, then times C", press "=" after B, then the × and C, then "=" again.
 - When the Elements list or the screenshot shows the task is complete, write done "summary".
 - When your lines finish a simple, fixed sequence (like entering a calculation and pressing =), write done "summary" right after them in the same turn.
@@ -204,6 +206,11 @@ press "+"
 press "6"
 press "="
 done "45 plus 6 entered"
+
+Example: in a browser whose list has #12 field "Search" and button "Search", searching for red pandas is:
+type #12 "red pandas"
+press "Search"
+(then, on the next turn, the results are links: press "Red panda - Wikipedia")
 
 Example: 72 divided by 9 is:
 press "7"
