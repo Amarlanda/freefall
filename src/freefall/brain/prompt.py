@@ -191,6 +191,7 @@ done "summary"            (the whole task is complete)
 Rules:
 - Use only names and numbers from the Elements list below, copied exactly. Nothing else works here: no coordinates, no key presses, no focus, no other commands.
 - To enter a number or a calculation with buttons, press each button in order, one line each. A number with several digits is one press per digit, the same digit again included (999 is three presses of "9").
+- Enter a calculation in the order it is written: the first number, then the operator, then the second number, then "=". Never press an operator before the first number.
 - Calculators work out × and ÷ before + and −. For "A plus B, then times C", press "=" after B, then the × and C, then "=" again.
 - When the Elements list or the screenshot shows the task is complete, write done "summary".
 - When your lines finish a simple, fixed sequence (like entering a calculation and pressing =), write done "summary" right after them in the same turn.
@@ -203,6 +204,14 @@ press "+"
 press "6"
 press "="
 done "45 plus 6 entered"
+
+Example: 72 divided by 9 is:
+press "7"
+press "2"
+press "÷"
+press "9"
+press "="
+done "72 divided by 9 entered"
 """
 
 

@@ -20,6 +20,8 @@ EXPECT="${BENCH_EXPECT:-84}"
 mkdir -p "$RUN"
 log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$RUN/bench.log" >&2; }
 die() { log "FAIL: $*"; exit 1; }
+# Any other failing command ends the run loudly, with its line.
+trap 'log "FAIL: command failed at line $LINENO: $BASH_COMMAND"' ERR
 
 [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || die "not in a Hyprland session"
 # The user's own xdph.conf, saved the first time; a run killed outright (no
@@ -72,6 +74,14 @@ case "$PROVIDER" in
     ;;
 esac
 
+REC_PID=""
+if [ "${BENCH_RECORD:-0}" = 1 ]; then
+  # Video of the headless output only (never the user's screen).
+  wf-recorder -o "$OUTPUT" -f "$RUN/run.mp4" -y > "$RUN/wf-recorder.log" 2>&1 &
+  REC_PID=$!
+  sleep 0.5
+  kill -0 "$REC_PID" || die "wf-recorder did not start (see $RUN/wf-recorder.log)"
+fi
 SINCE="$(date '+%Y-%m-%d %H:%M:%S')"
 t0=$(date +%s.%N)
 set +e
@@ -83,11 +93,23 @@ set -e
 TASK_S=$(python3 -c "print(round($(date +%s.%N)-$t0,1))")
 sleep 0.5
 grim -o "$OUTPUT" "$RUN/after.png"
+if [ -n "$REC_PID" ]; then
+  kill -INT "$REC_PID"
+  wait "$REC_PID" || true  # wf-recorder exits non-zero on SIGINT; the file is checked next
+  [ -s "$RUN/run.mp4" ] || die "the recording is empty (see $RUN/wf-recorder.log)"
+fi
 python3 "$HERE/calc_result.py" > "$RUN/calc.txt" || die "could not read the Calculator result"
 if grep -qx "$EXPECT" "$RUN/calc.txt"; then OK=pass; else OK=FAIL; fi
 STEPS=$(grep -c '^c_[0-9]* ok=' "$RUN/client.log" || true)
-CALLS=$(journalctl --user -u ollama-freefall --since "$SINCE" --no-pager | grep -c 'POST     "/v1/chat/completions"' || true)
-CALL_S=$(journalctl --user -u ollama-freefall --since "$SINCE" --no-pager | grep 'POST     "/v1/chat/completions"' | sed -E 's/.*\| +([0-9.]+(ms|s|m[0-9.]+s)) +\|.*/\1/' | paste -sd, -)
-log "result=$OK rc=$RC task=${TASK_S}s steps=$STEPS model_calls=$CALLS call_times=$CALL_S"
+# Planner calls served by the local Ollama (none for a cloud provider).
+OLLAMA_LOG="$(journalctl --user -u ollama-freefall --since "$SINCE" --no-pager)"
+CALL_LINES="$(printf '%s\n' "$OLLAMA_LOG" | awk '/POST +"\/v1\/chat\/completions"/')"
+CALLS=$(printf '%s' "$CALL_LINES" | awk 'NF' | wc -l)
+CALL_S=$(printf '%s' "$CALL_LINES" | sed -E 's/.*\| +([0-9.]+(ms|s|m[0-9.]+s)) +\|.*/\1/' | paste -sd, -)
+# The planner's own time to first token per turn (any provider), from the session log.
+TTFT=$(python3 -I -c 'import json,sys,glob
+v=[round(json.loads(l)["ttft_ms"]) for f in glob.glob(sys.argv[1]+"/*.jsonl") for l in open(f) if "\"turn_done\"" in l and json.loads(l).get("ttft_ms")]
+print(",".join(f"{x}ms" for x in v))' "$RUN/session")
+log "result=$OK rc=$RC task=${TASK_S}s steps=$STEPS model_calls=$CALLS call_times=$CALL_S ttft=$TTFT"
 [ -f "$STATE/results.tsv" ] || printf 'stamp\tlabel\tprovider\twidth\tresult\trc\ttask_s\tsteps\tmodel_calls\tcall_times\n' > "$STATE/results.tsv"
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$STAMP" "$LABEL" "$PROVIDER" "$WIDTH" "$OK" "$RC" "$TASK_S" "$STEPS" "$CALLS" "$CALL_S" >> "$STATE/results.tsv"
