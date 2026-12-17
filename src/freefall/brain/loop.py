@@ -1699,7 +1699,12 @@ class Brain:
             elements=(
                 table.lines(self.space, positions=False, by_name=True)
                 if self._elements_only()
-                else (table.lines(self.space, by_name=True, controls_only=True, limit=drive_elements()) or None)
+                # Drive: no positions either; press "Name" / type #N are turned
+                # into clicks by the brain, and free clicks use the screenshot.
+                else (
+                    table.lines(self.space, positions=False, by_name=True, controls_only=True, limit=drive_elements())
+                    or None
+                )
                 if self._linux_drive()
                 else table.lines(self.space)
             )

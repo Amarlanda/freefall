@@ -60,6 +60,7 @@ ACTIONABLE = {
 
 # Roles that only show content (no action); controls_only leaves them out.
 CONTENT_ROLES = frozenset({"text", "image", "statictext", "heading", "paragraph"})
+LAYOUT_ROLES = frozenset({"row", "cell", "document", "group"})
 # Roles that take text: the list keeps their #N, which type #N needs.
 TYPED_ROLES = frozenset({"field", "combobox", "textfield", "textarea", "searchfield", "terminal"})
 
@@ -136,7 +137,14 @@ class ElementTable:
         if controls_only:
             # The screenshot shows the text; the list only needs what can be
             # pressed or typed into (a smaller prompt is a faster turn).
-            items = [(n, el) for n, el in items if element_role(el) not in CONTENT_ROLES]
+            items = [
+                (n, el)
+                for n, el in items
+                if element_role(el) not in CONTENT_ROLES
+                # Unnamed layout rows and cells (web tables) are not things to
+                # press; the fields inside them are listed on their own.
+                and not (element_role(el) in LAYOUT_ROLES and not element_name(el))
+            ]
         for n, el in items[:limit]:
             cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
             if space == "norm1000":
