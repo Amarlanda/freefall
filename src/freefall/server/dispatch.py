@@ -337,6 +337,10 @@ RECOVERY_HINTS = {
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
+    # The Linux client in Background mode acts on accessibility elements only
+    # and refuses (posting nothing) any pointer, key or focus line.
+    "bad_command": "this mode only runs press #N and type #N \"text\", with N from this turn's Elements list. "
+    "No coordinates, keys or focus. Write press #N lines instead.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it

@@ -1670,6 +1670,7 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            elements_only=self.cfg.background and resolve_platform(self.cfg.platform) == "linux",
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(

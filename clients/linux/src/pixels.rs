@@ -189,6 +189,23 @@ pub fn to_canvas(rect: [f64; 4], region: [f64; 4], size: [u32; 2]) -> [i64; 4] {
 
 /// Frames wider than this are scaled down before encoding.
 pub const MAX_FRAME_WIDTH: u32 = 1920;
+
+/// The frame width limit for this run: FREEFALL_MAX_FRAME_WIDTH (64..=MAX)
+/// lowers it, so a local vision model reads fewer image tokens per step. A
+/// bad value fails loudly instead of falling back to the default.
+pub fn max_frame_width() -> Result<u32, String> {
+    static WIDTH: std::sync::OnceLock<Result<u32, String>> = std::sync::OnceLock::new();
+    WIDTH
+        .get_or_init(|| match std::env::var("FREEFALL_MAX_FRAME_WIDTH") {
+            Err(std::env::VarError::NotPresent) => Ok(MAX_FRAME_WIDTH),
+            Err(err) => Err(format!("FREEFALL_MAX_FRAME_WIDTH: {err}")),
+            Ok(raw) => match raw.trim().parse::<u32>() {
+                Ok(w) if (64..=MAX_FRAME_WIDTH).contains(&w) => Ok(w),
+                _ => Err(format!("FREEFALL_MAX_FRAME_WIDTH must be 64..={MAX_FRAME_WIDTH}, got {raw:?}")),
+            },
+        })
+        .clone()
+}
 pub const JPEG_QUALITY: u8 = 70;
 
 #[cfg(test)]

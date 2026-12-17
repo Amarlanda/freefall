@@ -222,7 +222,16 @@ const CONTENT: [&str; 2] = ["text", "image"];
 /// their subtrees, and nodes whose centre is outside the frame are dropped.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
     let mut found: Vec<(u8, &AxNode)> = Vec::new();
-    fn walk<'a>(n: &'a AxNode, binding: TargetBinding, frame: [u32; 2], out: &mut Vec<(u8, &'a AxNode)>) {
+    // `control`: the title of the nearest enclosing control. A text node that
+    // only repeats it (the label inside a button) is the same thing listed
+    // twice, which makes small planners pick the wrong number.
+    fn walk<'a>(
+        n: &'a AxNode,
+        binding: TargetBinding,
+        frame: [u32; 2],
+        control: Option<&'a str>,
+        out: &mut Vec<(u8, &'a AxNode)>,
+    ) {
         if n.secure || n.owner != Some(binding) {
             return; // the whole subtree
         }
@@ -235,15 +244,21 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         } else {
             None
         };
-        if let (Some(g), true) = (group, inside) {
+        let repeats_control = group == Some(2) && n.title.is_some() && n.title.as_deref() == control;
+        if let (Some(g), true, false) = (group, inside, repeats_control) {
             out.push((g, n));
         }
+        let control = if CONTROLS.contains(&n.role.as_str()) {
+            n.title.as_deref()
+        } else {
+            control
+        };
         for c in &n.children {
-            walk(c, binding, frame, out);
+            walk(c, binding, frame, control, out);
         }
     }
     for r in roots {
-        walk(r, binding, frame, &mut found);
+        walk(r, binding, frame, None, &mut found);
     }
     found.sort_by_key(|(g, n)| (*g, n.rect[1], n.rect[0]));
     let truncated = found.len() > MAX_ELEMENTS;

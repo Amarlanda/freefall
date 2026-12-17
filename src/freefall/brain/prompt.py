@@ -144,6 +144,17 @@ BACKGROUND_HINT = (
     "typing or pressing keys there."
 )
 
+# Linux background mode posts nothing to the pointer or keyboard: the client
+# acts through the accessibility tree only and refuses every other command
+# (clients/linux README). Said every turn, so the model does not spend a turn
+# on a click it will be refused.
+LINUX_BACKGROUND_HINT = (
+    "Mode: background on Linux. Only two commands work: press #N and type #N \"text\", "
+    "using the numbered elements listed this turn. focus #N, clicks at coordinates, key presses, scrolling and "
+    "dragging are refused, so never write them. To enter text or numbers, press the buttons one per line, "
+    "or type into a text field by its #N."
+)
+
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
 POINT_PROMPT = """
@@ -161,6 +172,36 @@ focus #N                  (focus element #N)
 - Prefer these over coordinates whenever the element you need is in the list: they are faster and do not miss.
 - Elements marked (in open menu), (in open popover), (in open sheet) or (in open dialog) are on top and listed first. When one matches, use it: a control with the same name behind it may be covered.
 - Use coordinates only for things the list does not have. If an element command fails with stale_target, the app changed: use the next turn's list.
+"""
+
+
+# Linux background mode: the client acts only through accessibility elements,
+# so the full command list (pointer, keys, drawing) is noise that small local
+# models copy anyway. This short prompt lists only what the client accepts.
+ELEMENTS_ONLY_PROMPT = """You are Freefall. You operate one app on a Linux computer for the user through its accessibility elements. Each line you write runs the moment it is complete.
+
+Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.
+
+Commands:
+press #N                  (press button, link, checkbox, tab or menu item #N from this turn's Elements list)
+type #N "text"            (type text into text field #N)
+wait MS                   (max 10000)
+say "short reply"         (a short message to the user)
+done "summary"            (the whole task is complete)
+
+Rules:
+- Use only #N numbers from this turn's Elements list. Nothing else works here: no coordinates, no key presses, no focus, no other commands.
+- Write press #N with nothing after the number: never add the button's name or quotes.
+- To enter a number or a calculation with buttons, press each button in order, one line each.
+
+Example. If the Elements list has #9 button "4", #10 button "5", #23 button "+", #11 button "6" and #27 button "=", then 45 plus 6 is:
+press #9
+press #10
+press #23
+press #11
+press #27
+- When the screenshot or the list shows the task is complete, write done "summary".
+- Write at most 8 lines per turn. You then get a fresh screenshot and a fresh Elements list.
 """
 
 
@@ -259,6 +300,7 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    elements_only: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -278,6 +320,9 @@ def system_prompt(
     draw_visible: the drawings are in the screenshots (capability
     `draw.visible`): the prompt says which marks are the model's own.
     """
+    if elements_only and elements and not guide:
+        # The client accepts element commands only (Linux background mode).
+        return ELEMENTS_ONLY_PROMPT + _language_hint(language)
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
     if app_client and not guide and platform == "macos":

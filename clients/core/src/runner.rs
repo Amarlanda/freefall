@@ -222,6 +222,21 @@ pub fn run_with_output(
     outcome
 }
 
+/// How often a fresh frame goes to the brain while a task runs: one a second,
+/// or FREEFALL_FRAME_INTERVAL_MS (50..=5000). A fast local planner waits for
+/// the frame that shows its last action, so a shorter interval saves most of
+/// a second per turn. A bad value fails loudly.
+fn frame_interval() -> Result<Duration, String> {
+    match std::env::var("FREEFALL_FRAME_INTERVAL_MS") {
+        Err(std::env::VarError::NotPresent) => Ok(Duration::from_secs(1)),
+        Err(err) => Err(format!("FREEFALL_FRAME_INTERVAL_MS: {err}")),
+        Ok(raw) => match raw.trim().parse::<u64>() {
+            Ok(ms) if (50..=5000).contains(&ms) => Ok(Duration::from_millis(ms)),
+            _ => Err(format!("FREEFALL_FRAME_INTERVAL_MS must be 50..=5000, got {raw:?}")),
+        },
+    }
+}
+
 /// Answer the brain until the task ends. `Ok` when it is done or the user
 /// pressed Esc twice (their own stop, reported as a line); an error when the
 /// brain stopped it or `budget` ran out. Polls take the remaining budget, so a
@@ -232,6 +247,7 @@ fn wait_for_task<T: Transport>(
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
+    let interval = frame_interval()?;
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
@@ -257,7 +273,7 @@ fn wait_for_task<T: Transport>(
         if now >= budget {
             break;
         }
-        if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
+        if now.saturating_sub(last_frame) >= interval {
             c.capture_once()?;
             last_frame = elapsed();
         }
